@@ -2,13 +2,17 @@ name: Build ChessCheat IPA
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
+    inputs:
+      ipa_url:
+        description: 'Direct URL to original IPA file'
+        required: true
+        type: string
 
 jobs:
   build:
     runs-on: macos-latest
-    
+    timeout-minutes: 60
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -25,10 +29,10 @@ jobs:
           set -e
           curl -LO https://github.com/theos/sdks/archive/refs/heads/master.zip
           unzip -q master.zip
-          mv sdks-master/iPhoneOS*.sdk /opt/theos/sdks/
+          mv sdks-master/iPhoneOS*.sdk /opt/theos/sdks/ 2>/dev/null || true
           ls /opt/theos/sdks/
 
-      - name: Install dependencies
+      - name: Install tools
         run: |
           brew install ldid dpkg
 
@@ -38,44 +42,41 @@ jobs:
           cd ChessCheat
           export THEOS=/opt/theos
           make clean 2>/dev/null || true
-          make
-          echo "Build output:"
-          find . -name "*.dylib" -o -name "*.deb" | head -20
+          make package 2>&1
+          echo "=== Build output ==="
+          find . -name "*.dylib" -o -name "*.deb" 2>/dev/null
+          find /opt/theos -name "*.dylib" 2>/dev/null | grep -i chess || true
 
-      - name: Find built dylib
+      - name: Find dylib
         run: |
           set -e
-          DYLIB=$(find /home/runner/work -name "ChessCheat.dylib" 2>/dev/null | head -1)
-          if [ -z "$DYLIB" ]; then
-            DYLIB=$(find . -name "*.dylib" 2>/dev/null | head -1)
-          fi
-          echo "Found dylib: $DYLIB"
-          echo "DYLIB_PATH=$DYLIB" >> $GITHUB_ENV
-          cp "$DYLIB" ChessCheat.dylib
+          DYLIB=$(find . /opt/theos -name "ChessCheat.dylib" 2>/dev/null | head -1)
+          [ -z "$DYLIB" ] && DYLIB=$(find . -name "*.dylib" 2>/dev/null | grep -v theos | head -1)
+          echo "Dylib: $DYLIB"
+          cp "$DYLIB" $GITHUB_WORKSPACE/ChessCheat.dylib
+          echo "DYLIB_PATH=$GITHUB_WORKSPACE/ChessCheat.dylib" >> $GITHUB_ENV
 
-      - name: Download & patch IPA with insert_dylib
+      - name: Build insert_dylib
         run: |
           set -e
-
-          # Собираем insert_dylib из исходников
-          git clone https://github.com/Tyilo/insert_dylib.git
-          cd insert_dylib
+          git clone https://github.com/Tyilo/insert_dylib.git /tmp/insert_dylib
+          cd /tmp/insert_dylib
           xcodebuild -project insert_dylib.xcodeproj \
                      -scheme insert_dylib \
                      -configuration Release \
                      CONFIGURATION_BUILD_DIR=./build \
-                     build
+                     build 2>&1 | tail -5
           sudo cp build/insert_dylib /usr/local/bin/insert_dylib
-          cd ..
+          insert_dylib --help 2>&1 | head -3
 
-          # Скачать IPA (замени URL на свой если загрузишь на GitHub Releases)
-          # Если IPA лежит в репо как ipa/chess.ipa — раскомментируй:
-          # cp ipa/chess.ipa chess_original.ipa
+      - name: Download original IPA
+        run: |
+          set -e
+          echo "Downloading IPA from: ${{ github.event.inputs.ipa_url }}"
+          curl -L -o chess_original.ipa "${{ github.event.inputs.ipa_url }}"
+          ls -lh chess_original.ipa
 
-          echo "IPA_PRESENT=$( [ -f chess_original.ipa ] && echo yes || echo no )" >> $GITHUB_ENV
-
-      - name: Patch IPA (if present)
-        if: env.IPA_PRESENT == 'yes'
+      - name: Patch IPA
         run: |
           set -e
           WORK=$(mktemp -d)
@@ -94,19 +95,18 @@ jobs:
             "$APP_PATH/Chess"
 
           zip -qr "$GITHUB_WORKSPACE/chess_cheat_patched.ipa" Payload/
-          echo "Patched IPA created"
+          ls -lh "$GITHUB_WORKSPACE/chess_cheat_patched.ipa"
 
-      - name: Upload dylib artifact
+      - name: Upload patched IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: chess-cheat-patched
+          path: chess_cheat_patched.ipa
+          retention-days: 7
+
+      - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
           name: ChessCheat-dylib
           path: ChessCheat.dylib
-          retention-days: 30
-
-      - name: Upload patched IPA (if built)
-        uses: actions/upload-artifact@v4
-        if: env.IPA_PRESENT == 'yes'
-        with:
-          name: chess-cheat-patched-ipa
-          path: chess_cheat_patched.ipa
-          retention-days: 30
+          retention-days: 7
