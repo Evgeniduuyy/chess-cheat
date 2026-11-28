@@ -4,10 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       gofile_id:
-        description: 'Gofile folder ID (e.g. FBGg1AhY)'
+        description: 'Gofile folder ID'
         required: true
         default: 'FBGg1AhY'
-        type: string
 
 jobs:
   build:
@@ -18,37 +17,51 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Theos
-        run: |
-          set -e
-          sudo git clone --recursive https://github.com/theos/theos.git /opt/theos
-          sudo chown -R $(whoami) /opt/theos
-          echo "THEOS=/opt/theos" >> $GITHUB_ENV
+      - name: Setup Theos
+        uses: actions/checkout@v4
+        with:
+          repository: theos/theos
+          path: /opt/theos
+          submodules: recursive
 
       - name: Install Theos SDKs
         run: |
           set -e
-          curl -LO https://github.com/theos/sdks/archive/refs/heads/master.zip
-          unzip -q master.zip
-          mv sdks-master/iPhoneOS*.sdk /opt/theos/sdks/ 2>/dev/null || true
+          mkdir -p /opt/theos/sdks
+          curl -L -o sdks.zip "https://github.com/theos/sdks/archive/refs/heads/master.zip"
+          unzip -q sdks.zip
+          cp -r sdks-master/iPhoneOS*.sdk /opt/theos/sdks/
+          echo "Available SDKs:"
+          ls /opt/theos/sdks/
 
       - name: Install tools
-        run: brew install ldid dpkg
+        run: |
+          brew install ldid
+          sudo gem install fpm 2>/dev/null || true
 
       - name: Build dylib
         run: |
           set -e
-          cd ChessCheat
           export THEOS=/opt/theos
+          export PATH=$THEOS/bin:$PATH
+          cd ChessCheat
           make clean 2>/dev/null || true
           make 2>&1
+          echo "=== Files after build ==="
+          find . -name "*.dylib" 2>/dev/null
 
-      - name: Find dylib
+      - name: Find and copy dylib
         run: |
           set -e
           DYLIB=$(find . -name "ChessCheat.dylib" 2>/dev/null | head -1)
-          echo "Dylib found: $DYLIB"
+          if [ -z "$DYLIB" ]; then
+            echo "ERROR: dylib not found!"
+            find . -name "*.dylib" 2>/dev/null
+            exit 1
+          fi
+          echo "Found: $DYLIB"
           cp "$DYLIB" $GITHUB_WORKSPACE/ChessCheat.dylib
+          ls -lh $GITHUB_WORKSPACE/ChessCheat.dylib
 
       - name: Build insert_dylib
         run: |
@@ -59,18 +72,25 @@ jobs:
                      -scheme insert_dylib \
                      -configuration Release \
                      CONFIGURATION_BUILD_DIR=./build \
-                     build 2>&1 | tail -3
+                     build 2>&1 | grep -E "error:|warning:|BUILD"
           sudo cp build/insert_dylib /usr/local/bin/insert_dylib
+          echo "insert_dylib installed: $(which insert_dylib)"
 
       - name: Download IPA from Gofile
         run: |
           set -e
           GOFILE_ID="${{ github.event.inputs.gofile_id }}"
-          echo "Getting gofile token..."
-          TOKEN=$(curl -s -X POST "https://api.gofile.io/accounts" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['data']['token'])")
-          echo "Fetching file info..."
-          INFO=$(curl -s "https://api.gofile.io/contents/${GOFILE_ID}?token=${TOKEN}")
-          echo "$INFO" | python3 -c "import sys,json; d=json.load(sys.stdin); print('Status:', d['status'])"
+          
+          # Получить guest token
+          GTOKEN=$(curl -s -X POST "https://api.gofile.io/accounts" | \
+            python3 -c "import sys,json; d=json.load(sys.stdin); print(d['data']['token'])")
+          echo "Got token: ${GTOKEN:0:8}..."
+          
+          # Получить инфо о папке
+          INFO=$(curl -s "https://api.gofile.io/contents/${GOFILE_ID}?token=${GTOKEN}")
+          echo "API status: $(echo $INFO | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('status'))")"
+          
+          # Извлечь ссылку
           DL_URL=$(echo "$INFO" | python3 -c "
           import sys,json
           d=json.load(sys.stdin)
@@ -79,8 +99,10 @@ jobs:
               print(v['link'])
               break
           ")
-          echo "Download URL: $DL_URL"
-          curl -L -H "Cookie: accountToken=${TOKEN}" -o chess_original.ipa "$DL_URL"
+          echo "Downloading from: $DL_URL"
+          curl -L -H "Cookie: accountToken=${GTOKEN}" \
+               --progress-bar \
+               -o chess_original.ipa "$DL_URL"
           ls -lh chess_original.ipa
 
       - name: Patch IPA
@@ -90,19 +112,20 @@ jobs:
           cp chess_original.ipa "$WORK/"
           cd "$WORK"
           unzip -q chess_original.ipa
-
+          
           APP_PATH="Payload/Chess.app"
           mkdir -p "$APP_PATH/Frameworks"
           cp "$GITHUB_WORKSPACE/ChessCheat.dylib" "$APP_PATH/Frameworks/"
-
+          
           insert_dylib \
             "@executable_path/Frameworks/ChessCheat.dylib" \
             --strip-codesig \
             --inplace \
             "$APP_PATH/Chess"
-
+          
           zip -qr "$GITHUB_WORKSPACE/chess_cheat_patched.ipa" Payload/
           ls -lh "$GITHUB_WORKSPACE/chess_cheat_patched.ipa"
+          echo "✅ IPA patched successfully!"
 
       - name: Upload patched IPA
         uses: actions/upload-artifact@v4
@@ -111,7 +134,7 @@ jobs:
           path: chess_cheat_patched.ipa
           retention-days: 7
 
-      - name: Upload dylib
+      - name: Upload dylib only
         uses: actions/upload-artifact@v4
         with:
           name: ChessCheat-dylib
