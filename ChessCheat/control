@@ -1,0 +1,8 @@
+Package: com.capybara.chesscheat
+Name: Capybara Chess Cheat
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 3-finger tap menu: Auto Move, Show Move, Predict
+Author: President Capybara
+Section: Tweaks
+Depends: mobilesubstrate
