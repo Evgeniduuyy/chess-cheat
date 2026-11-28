@@ -17,27 +17,46 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Theos
-        uses: theos/theos-action@v1
+      - name: Install Theos
+        run: |
+          set -e
+          # Быстрая установка без рекурсивных submodules
+          git clone https://github.com/theos/theos.git $HOME/theos --depth=1
+          git -C $HOME/theos submodule update --init --depth=1 2>/dev/null || true
+          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
+
+      - name: Install SDKs
+        run: |
+          set -e
+          mkdir -p $HOME/theos/sdks
+          curl -fsSL -o /tmp/sdks.zip https://github.com/theos/sdks/archive/master.zip
+          unzip -q /tmp/sdks.zip -d /tmp/
+          mv /tmp/sdks-master/iPhoneOS*.sdk $HOME/theos/sdks/ 2>/dev/null || true
+          ls $HOME/theos/sdks/
+
+      - name: Install tools
+        run: brew install ldid dpkg
 
       - name: Build dylib
         run: |
+          set -e
+          export THEOS=$HOME/theos
           cd ChessCheat
           make 2>&1
-          echo "=== dylib search ==="
-          find $THEOS -name "ChessCheat.dylib" 2>/dev/null || true
-          find . -name "*.dylib" 2>/dev/null || true
+          echo "=== search dylib ==="
+          find . $HOME/theos -name "ChessCheat.dylib" 2>/dev/null | head -5
 
       - name: Copy dylib
         run: |
-          DYLIB=$(find . $THEOS -name "ChessCheat.dylib" 2>/dev/null | head -1)
-          echo "Found: $DYLIB"
+          set -e
+          DYLIB=$(find . $HOME/theos -name "ChessCheat.dylib" 2>/dev/null | head -1)
+          echo "Dylib: $DYLIB"
           cp "$DYLIB" $GITHUB_WORKSPACE/ChessCheat.dylib
           ls -lh $GITHUB_WORKSPACE/ChessCheat.dylib
-          file $GITHUB_WORKSPACE/ChessCheat.dylib
 
       - name: Build insert_dylib
         run: |
+          set -e
           git clone https://github.com/Tyilo/insert_dylib.git /tmp/idylib
           cd /tmp/idylib
           xcodebuild -project insert_dylib.xcodeproj -scheme insert_dylib -configuration Release CONFIGURATION_BUILD_DIR=./out build 2>&1 | tail -3
@@ -47,15 +66,17 @@ jobs:
         env:
           GOFILE_ID: ${{ github.event.inputs.gofile_id }}
         run: |
+          set -e
           GTOKEN=$(curl -s -X POST https://api.gofile.io/accounts | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['token'])")
           INFO=$(curl -s "https://api.gofile.io/contents/${GOFILE_ID}?token=${GTOKEN}")
           URL=$(echo "$INFO" | python3 -c "import sys,json; d=json.load(sys.stdin); v=list(d['data']['contents'].values())[0]; print(v['link'])")
-          echo "URL: $URL"
+          echo "Downloading: $URL"
           curl -L -H "Cookie: accountToken=${GTOKEN}" -o chess.ipa "$URL"
           ls -lh chess.ipa
 
       - name: Patch IPA
         run: |
+          set -e
           WORK=$(mktemp -d)
           unzip -q chess.ipa -d "$WORK"
           mkdir -p "$WORK/Payload/Chess.app/Frameworks"
@@ -64,7 +85,6 @@ jobs:
           cd "$WORK"
           zip -qr "$GITHUB_WORKSPACE/chess_patched.ipa" Payload/
           ls -lh "$GITHUB_WORKSPACE/chess_patched.ipa"
-          echo "Done!"
 
       - name: Upload patched IPA
         uses: actions/upload-artifact@v4
