@@ -14,156 +14,72 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout repo
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Xcode
+      - name: Clone Theos
         run: |
-          xcode-select -p
-          xcrun --sdk iphoneos --show-sdk-path || true
+          git clone --recursive https://github.com/theos/theos.git /opt/theos
+          sudo chown -R runner /opt/theos
 
-      - name: Install Theos via official script
+      - name: Install SDKs
         run: |
-          set -e
-          export THEOS=/opt/theos
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" || true
-          # Если скрипт не сработал — клонируем вручную
-          if [ ! -d "/opt/theos" ]; then
-            sudo git clone --recursive https://github.com/theos/theos.git /opt/theos
-            sudo chown -R $(whoami) /opt/theos
-          fi
-          echo "THEOS=/opt/theos" >> $GITHUB_ENV
-          ls /opt/theos
-
-      - name: Install Theos SDKs
-        run: |
-          set -e
-          mkdir -p /opt/theos/sdks
-          # Скачать конкретный релиз SDK
-          curl -L -o /tmp/sdks.zip \
-            "https://github.com/theos/sdks/archive/refs/heads/master.zip"
+          curl -L -o /tmp/sdks.zip https://github.com/theos/sdks/archive/master.zip
           unzip -q /tmp/sdks.zip -d /tmp/
-          ls /tmp/sdks-master/
-          cp -r /tmp/sdks-master/iPhoneOS*.sdk /opt/theos/sdks/ 2>/dev/null || \
-            echo "No iPhoneOS SDK found in archive, listing contents:" && ls /tmp/sdks-master/
-          echo "SDKs in theos:"
+          cp -r /tmp/sdks-master/iPhoneOS*.sdk /opt/theos/sdks/ || true
           ls /opt/theos/sdks/
 
-      - name: Install ldid and dpkg
-        run: |
-          brew install ldid dpkg make
+      - name: Install tools
+        run: brew install ldid dpkg
 
-      - name: Build ChessCheat dylib
+      - name: Build dylib
         run: |
-          set -e
           export THEOS=/opt/theos
-          export PATH="/opt/theos/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
-          cd $GITHUB_WORKSPACE/ChessCheat
-          
-          echo "=== Makefile ==="
-          cat Makefile
-          echo "=== Building ==="
-          gmake clean 2>/dev/null || make clean 2>/dev/null || true
-          gmake 2>&1 || make 2>&1
-          
-          echo "=== Finding dylib ==="
-          find $GITHUB_WORKSPACE -name "*.dylib" 2>/dev/null
-          find /opt/theos -name "ChessCheat*" 2>/dev/null
+          cd ChessCheat
+          make 2>&1
+          find /opt/theos -name "ChessCheat.dylib" 2>/dev/null || true
+          find . -name "*.dylib" 2>/dev/null || true
 
-      - name: Locate dylib
+      - name: Copy dylib
         run: |
-          set -e
-          DYLIB=$(find $GITHUB_WORKSPACE -name "ChessCheat.dylib" 2>/dev/null | head -1)
-          if [ -z "$DYLIB" ]; then
-            DYLIB=$(find /opt/theos -name "ChessCheat.dylib" 2>/dev/null | head -1)
-          fi
-          if [ -z "$DYLIB" ]; then
-            echo "ERROR: Cannot find ChessCheat.dylib"
-            find $GITHUB_WORKSPACE -name "*.dylib" 2>/dev/null
-            exit 1
-          fi
-          echo "Found dylib: $DYLIB"
-          cp "$DYLIB" $GITHUB_WORKSPACE/ChessCheat.dylib
-          ls -lh $GITHUB_WORKSPACE/ChessCheat.dylib
-          file $GITHUB_WORKSPACE/ChessCheat.dylib
+          DYLIB=$(find . /opt/theos -name "ChessCheat.dylib" 2>/dev/null | head -1)
+          echo "Dylib: $DYLIB"
+          cp "$DYLIB" ChessCheat.dylib
+          ls -lh ChessCheat.dylib
 
       - name: Build insert_dylib
         run: |
-          set -e
-          git clone https://github.com/Tyilo/insert_dylib.git /tmp/insert_dylib
-          cd /tmp/insert_dylib
-          xcodebuild \
-            -project insert_dylib.xcodeproj \
-            -scheme insert_dylib \
-            -configuration Release \
-            CONFIGURATION_BUILD_DIR=./build \
-            build 2>&1 | tail -5
-          sudo cp build/insert_dylib /usr/local/bin/insert_dylib
-          insert_dylib --help 2>&1 | head -2 || true
+          git clone https://github.com/Tyilo/insert_dylib.git /tmp/idylib
+          cd /tmp/idylib
+          xcodebuild -project insert_dylib.xcodeproj -scheme insert_dylib -configuration Release CONFIGURATION_BUILD_DIR=./out build 2>&1 | tail -3
+          sudo cp out/insert_dylib /usr/local/bin/
 
-      - name: Download IPA from Gofile
+      - name: Get IPA from Gofile
+        env:
+          GOFILE_ID: ${{ github.event.inputs.gofile_id }}
         run: |
-          set -e
-          GOFILE_ID="${{ github.event.inputs.gofile_id }}"
-          
-          GTOKEN=$(curl -s -X POST "https://api.gofile.io/accounts" | \
-            python3 -c "import sys,json; d=json.load(sys.stdin); print(d['data']['token'])")
-          echo "Token obtained"
-          
+          GTOKEN=$(curl -s -X POST https://api.gofile.io/accounts | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['token'])")
           INFO=$(curl -s "https://api.gofile.io/contents/${GOFILE_ID}?token=${GTOKEN}")
-          STATUS=$(echo "$INFO" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('status'))")
-          echo "Gofile status: $STATUS"
-          
-          DL_URL=$(echo "$INFO" | python3 -c "
-          import sys,json
-          d=json.load(sys.stdin)
-          contents = d['data']['contents']
-          for k,v in contents.items():
-              print(v['link'])
-              break
-          ")
-          echo "URL: $DL_URL"
-          
-          curl -L \
-            -H "Cookie: accountToken=${GTOKEN}" \
-            --progress-bar \
-            -o chess_original.ipa \
-            "$DL_URL"
-          
-          ls -lh chess_original.ipa
-          file chess_original.ipa
+          URL=$(echo "$INFO" | python3 -c "import sys,json; d=json.load(sys.stdin); v=list(d['data']['contents'].values())[0]; print(v['link'])")
+          echo "URL: $URL"
+          curl -L -H "Cookie: accountToken=${GTOKEN}" -o chess.ipa "$URL"
+          ls -lh chess.ipa
 
-      - name: Inject dylib into IPA
+      - name: Patch IPA
         run: |
-          set -e
           WORK=$(mktemp -d)
-          cp chess_original.ipa "$WORK/"
+          unzip -q chess.ipa -d "$WORK"
+          cp ChessCheat.dylib "$WORK/Payload/Chess.app/Frameworks/"
+          insert_dylib "@executable_path/Frameworks/ChessCheat.dylib" --strip-codesig --inplace "$WORK/Payload/Chess.app/Chess"
           cd "$WORK"
-          
-          unzip -q chess_original.ipa
-          APP_PATH="Payload/Chess.app"
-          
-          mkdir -p "$APP_PATH/Frameworks"
-          cp "$GITHUB_WORKSPACE/ChessCheat.dylib" "$APP_PATH/Frameworks/"
-          
-          insert_dylib \
-            "@executable_path/Frameworks/ChessCheat.dylib" \
-            --strip-codesig \
-            --inplace \
-            "$APP_PATH/Chess"
-          
-          echo "Binary info after injection:"
-          otool -L "$APP_PATH/Chess" | grep -i chess
-          
-          zip -qr "$GITHUB_WORKSPACE/chess_cheat_patched.ipa" Payload/
-          ls -lh "$GITHUB_WORKSPACE/chess_cheat_patched.ipa"
-          echo "✅ Done!"
+          zip -qr "$GITHUB_WORKSPACE/chess_patched.ipa" Payload/
+          ls -lh "$GITHUB_WORKSPACE/chess_patched.ipa"
 
-      - name: Upload patched IPA
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: chess-cheat-patched-ipa
-          path: chess_cheat_patched.ipa
+          name: chess-cheat-patched
+          path: chess_patched.ipa
           retention-days: 7
 
       - name: Upload dylib
