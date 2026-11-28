@@ -1,0 +1,112 @@
+name: Build ChessCheat IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Theos
+        run: |
+          set -e
+          sudo git clone --recursive https://github.com/theos/theos.git /opt/theos
+          sudo chown -R $(whoami) /opt/theos
+          echo "THEOS=/opt/theos" >> $GITHUB_ENV
+
+      - name: Install Theos SDKs
+        run: |
+          set -e
+          curl -LO https://github.com/theos/sdks/archive/refs/heads/master.zip
+          unzip -q master.zip
+          mv sdks-master/iPhoneOS*.sdk /opt/theos/sdks/
+          ls /opt/theos/sdks/
+
+      - name: Install dependencies
+        run: |
+          brew install ldid dpkg
+
+      - name: Build dylib
+        run: |
+          set -e
+          cd ChessCheat
+          export THEOS=/opt/theos
+          make clean 2>/dev/null || true
+          make
+          echo "Build output:"
+          find . -name "*.dylib" -o -name "*.deb" | head -20
+
+      - name: Find built dylib
+        run: |
+          set -e
+          DYLIB=$(find /home/runner/work -name "ChessCheat.dylib" 2>/dev/null | head -1)
+          if [ -z "$DYLIB" ]; then
+            DYLIB=$(find . -name "*.dylib" 2>/dev/null | head -1)
+          fi
+          echo "Found dylib: $DYLIB"
+          echo "DYLIB_PATH=$DYLIB" >> $GITHUB_ENV
+          cp "$DYLIB" ChessCheat.dylib
+
+      - name: Download & patch IPA with insert_dylib
+        run: |
+          set -e
+
+          # Собираем insert_dylib из исходников
+          git clone https://github.com/Tyilo/insert_dylib.git
+          cd insert_dylib
+          xcodebuild -project insert_dylib.xcodeproj \
+                     -scheme insert_dylib \
+                     -configuration Release \
+                     CONFIGURATION_BUILD_DIR=./build \
+                     build
+          sudo cp build/insert_dylib /usr/local/bin/insert_dylib
+          cd ..
+
+          # Скачать IPA (замени URL на свой если загрузишь на GitHub Releases)
+          # Если IPA лежит в репо как ipa/chess.ipa — раскомментируй:
+          # cp ipa/chess.ipa chess_original.ipa
+
+          echo "IPA_PRESENT=$( [ -f chess_original.ipa ] && echo yes || echo no )" >> $GITHUB_ENV
+
+      - name: Patch IPA (if present)
+        if: env.IPA_PRESENT == 'yes'
+        run: |
+          set -e
+          WORK=$(mktemp -d)
+          cp chess_original.ipa "$WORK/"
+          cd "$WORK"
+          unzip -q chess_original.ipa
+
+          APP_PATH="Payload/Chess.app"
+          mkdir -p "$APP_PATH/Frameworks"
+          cp "$GITHUB_WORKSPACE/ChessCheat.dylib" "$APP_PATH/Frameworks/"
+
+          insert_dylib \
+            "@executable_path/Frameworks/ChessCheat.dylib" \
+            --strip-codesig \
+            --inplace \
+            "$APP_PATH/Chess"
+
+          zip -qr "$GITHUB_WORKSPACE/chess_cheat_patched.ipa" Payload/
+          echo "Patched IPA created"
+
+      - name: Upload dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessCheat-dylib
+          path: ChessCheat.dylib
+          retention-days: 30
+
+      - name: Upload patched IPA (if built)
+        uses: actions/upload-artifact@v4
+        if: env.IPA_PRESENT == 'yes'
+        with:
+          name: chess-cheat-patched-ipa
+          path: chess_cheat_patched.ipa
+          retention-days: 30
