@@ -17,35 +17,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Clone Theos
-        run: |
-          git clone --recursive https://github.com/theos/theos.git /opt/theos
-          sudo chown -R runner /opt/theos
-
-      - name: Install SDKs
-        run: |
-          curl -L -o /tmp/sdks.zip https://github.com/theos/sdks/archive/master.zip
-          unzip -q /tmp/sdks.zip -d /tmp/
-          cp -r /tmp/sdks-master/iPhoneOS*.sdk /opt/theos/sdks/ || true
-          ls /opt/theos/sdks/
-
-      - name: Install tools
-        run: brew install ldid dpkg
+      - name: Setup Theos
+        uses: theos/theos-action@v1
 
       - name: Build dylib
         run: |
-          export THEOS=/opt/theos
           cd ChessCheat
           make 2>&1
-          find /opt/theos -name "ChessCheat.dylib" 2>/dev/null || true
+          echo "=== dylib search ==="
+          find $THEOS -name "ChessCheat.dylib" 2>/dev/null || true
           find . -name "*.dylib" 2>/dev/null || true
 
       - name: Copy dylib
         run: |
-          DYLIB=$(find . /opt/theos -name "ChessCheat.dylib" 2>/dev/null | head -1)
-          echo "Dylib: $DYLIB"
-          cp "$DYLIB" ChessCheat.dylib
-          ls -lh ChessCheat.dylib
+          DYLIB=$(find . $THEOS -name "ChessCheat.dylib" 2>/dev/null | head -1)
+          echo "Found: $DYLIB"
+          cp "$DYLIB" $GITHUB_WORKSPACE/ChessCheat.dylib
+          ls -lh $GITHUB_WORKSPACE/ChessCheat.dylib
+          file $GITHUB_WORKSPACE/ChessCheat.dylib
 
       - name: Build insert_dylib
         run: |
@@ -54,7 +43,7 @@ jobs:
           xcodebuild -project insert_dylib.xcodeproj -scheme insert_dylib -configuration Release CONFIGURATION_BUILD_DIR=./out build 2>&1 | tail -3
           sudo cp out/insert_dylib /usr/local/bin/
 
-      - name: Get IPA from Gofile
+      - name: Download IPA from Gofile
         env:
           GOFILE_ID: ${{ github.event.inputs.gofile_id }}
         run: |
@@ -69,13 +58,15 @@ jobs:
         run: |
           WORK=$(mktemp -d)
           unzip -q chess.ipa -d "$WORK"
+          mkdir -p "$WORK/Payload/Chess.app/Frameworks"
           cp ChessCheat.dylib "$WORK/Payload/Chess.app/Frameworks/"
           insert_dylib "@executable_path/Frameworks/ChessCheat.dylib" --strip-codesig --inplace "$WORK/Payload/Chess.app/Chess"
           cd "$WORK"
           zip -qr "$GITHUB_WORKSPACE/chess_patched.ipa" Payload/
           ls -lh "$GITHUB_WORKSPACE/chess_patched.ipa"
+          echo "Done!"
 
-      - name: Upload IPA
+      - name: Upload patched IPA
         uses: actions/upload-artifact@v4
         with:
           name: chess-cheat-patched
