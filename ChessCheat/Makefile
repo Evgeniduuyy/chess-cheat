@@ -7,7 +7,8 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = ChessCheat
 ChessCheat_FILES = Tweak.xm
 ChessCheat_CFLAGS = -fobjc-arc -Wno-unused-variable -Wno-deprecated-declarations
-ChessCheat_LIBRARIES = substrate
+# БЕЗ substrate — используем встроенный ObjC runtime
+ChessCheat_LDFLAGS = -lobjc
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
