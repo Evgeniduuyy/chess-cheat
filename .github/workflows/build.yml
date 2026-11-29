@@ -24,7 +24,6 @@ jobs:
           XCODE_SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || true)
           if [ -n "$XCODE_SDK" ]; then
             ln -sf "$XCODE_SDK" "$HOME/theos/sdks/iPhoneOS.sdk"
-            echo "Using Xcode SDK: $XCODE_SDK"
           fi
           ls $HOME/theos/sdks/
 
@@ -41,9 +40,9 @@ jobs:
       - name: Copy dylib
         run: |
           DYLIB=$(find . $HOME/theos -name "ChessCheat.dylib" 2>/dev/null | head -1)
-          echo "Dylib: $DYLIB"
           cp "$DYLIB" $GITHUB_WORKSPACE/ChessCheat.dylib
           ls -lh $GITHUB_WORKSPACE/ChessCheat.dylib
+          file $GITHUB_WORKSPACE/ChessCheat.dylib
 
       - name: Build insert_dylib
         run: |
@@ -54,22 +53,52 @@ jobs:
 
       - name: Download IPA from Release
         run: |
-          curl -L -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+          ASSET_ID=$(curl -s https://api.github.com/repos/Evgeniduuyy/chess-cheat/releases/latest | \
+            python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print([a['id'] for a in assets if a['name'].endswith('.ipa')][0])")
+          echo "Asset ID: $ASSET_ID"
+          curl -L \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
             -H "Accept: application/octet-stream" \
-            "https://api.github.com/repos/Evgeniduuyy/chess-cheat/releases/assets/$(curl -s https://api.github.com/repos/Evgeniduuyy/chess-cheat/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; [print(a['id']) for a in assets if a['name'].endswith('.ipa')]" | head -1)" \
+            "https://api.github.com/repos/Evgeniduuyy/chess-cheat/releases/assets/${ASSET_ID}" \
             -o chess.ipa
           ls -lh chess.ipa
+          file chess.ipa
 
       - name: Patch IPA
         run: |
+          set -e
           WORK=$(mktemp -d)
           unzip -q chess.ipa -d "$WORK"
-          mkdir -p "$WORK/Payload/Chess.app/Frameworks"
-          cp ChessCheat.dylib "$WORK/Payload/Chess.app/Frameworks/"
-          insert_dylib "@executable_path/Frameworks/ChessCheat.dylib" --strip-codesig --inplace "$WORK/Payload/Chess.app/Chess"
+          
+          # Найти .app папку
+          APP_PATH=$(find "$WORK/Payload" -name "*.app" -maxdepth 1 | head -1)
+          echo "App path: $APP_PATH"
+          
+          # Найти основной бинарь
+          APP_NAME=$(basename "$APP_PATH" .app)
+          BINARY="$APP_PATH/$APP_NAME"
+          echo "Binary: $BINARY"
+          file "$BINARY"
+          
+          # Создать Frameworks если нет
+          mkdir -p "$APP_PATH/Frameworks"
+          cp $GITHUB_WORKSPACE/ChessCheat.dylib "$APP_PATH/Frameworks/"
+          
+          # Инжект
+          insert_dylib \
+            "@executable_path/Frameworks/ChessCheat.dylib" \
+            --strip-codesig \
+            --all-yes \
+            --inplace \
+            "$BINARY"
+          
+          echo "otool check:"
+          otool -L "$BINARY" | grep -i chess || true
+          
           cd "$WORK"
           zip -qr "$GITHUB_WORKSPACE/chess_patched.ipa" Payload/
           ls -lh "$GITHUB_WORKSPACE/chess_patched.ipa"
+          echo "✅ Patched!"
 
       - name: Upload patched IPA
         uses: actions/upload-artifact@v4
