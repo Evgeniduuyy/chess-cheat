@@ -2,11 +2,6 @@ name: Build ChessCheat IPA
 
 on:
   workflow_dispatch:
-    inputs:
-      gofile_id:
-        description: 'Gofile folder ID'
-        required: true
-        default: 'FBGg1AhY'
 
 jobs:
   build:
@@ -17,40 +12,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Theos + SDKs
+      - name: Install Theos
         run: |
-          set -e
           git clone https://github.com/theos/theos.git $HOME/theos --depth=1
           git -C $HOME/theos submodule update --init --depth=1 2>/dev/null || true
-          
+          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
+
+      - name: Install SDKs
+        run: |
           mkdir -p $HOME/theos/sdks
-          
-          # Используем Xcode SDK который уже есть на runner
           XCODE_SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || true)
           if [ -n "$XCODE_SDK" ]; then
-            echo "Using Xcode SDK: $XCODE_SDK"
             ln -sf "$XCODE_SDK" "$HOME/theos/sdks/iPhoneOS.sdk"
-          else
-            echo "Downloading SDK..."
-            curl -fsSL -o /tmp/sdk.tar.xz \
-              "https://github.com/theos/sdks/releases/download/universal/iPhoneOS16.5.sdk.tar.xz" 2>/dev/null || \
-            curl -fsSL -o /tmp/sdk.tar.xz \
-              "https://github.com/xybp888/iOS-SDKs/raw/master/iPhoneOS16.5.sdk.tar.xz" 2>/dev/null || true
-            if [ -f /tmp/sdk.tar.xz ]; then
-              tar -xJf /tmp/sdk.tar.xz -C $HOME/theos/sdks/ 2>/dev/null || true
-            fi
+            echo "Using Xcode SDK: $XCODE_SDK"
           fi
-          
-          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
-          echo "Available SDKs:"
-          ls $HOME/theos/sdks/ 2>/dev/null || echo "none"
+          ls $HOME/theos/sdks/
 
       - name: Install tools
         run: brew install ldid dpkg
 
       - name: Build dylib
         run: |
-          set -e
           export THEOS=$HOME/theos
           cd ChessCheat
           make 2>&1
@@ -58,7 +40,6 @@ jobs:
 
       - name: Copy dylib
         run: |
-          set -e
           DYLIB=$(find . $HOME/theos -name "ChessCheat.dylib" 2>/dev/null | head -1)
           echo "Dylib: $DYLIB"
           cp "$DYLIB" $GITHUB_WORKSPACE/ChessCheat.dylib
@@ -66,27 +47,21 @@ jobs:
 
       - name: Build insert_dylib
         run: |
-          set -e
           git clone https://github.com/Tyilo/insert_dylib.git /tmp/idylib
           cd /tmp/idylib
           xcodebuild -project insert_dylib.xcodeproj -scheme insert_dylib -configuration Release CONFIGURATION_BUILD_DIR=./out build 2>&1 | tail -3
           sudo cp out/insert_dylib /usr/local/bin/
 
-      - name: Download IPA from Gofile
-        env:
-          GOFILE_ID: ${{ github.event.inputs.gofile_id }}
+      - name: Download IPA from Release
         run: |
-          set -e
-          GTOKEN=$(curl -s -X POST https://api.gofile.io/accounts | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['token'])")
-          INFO=$(curl -s "https://api.gofile.io/contents/${GOFILE_ID}?token=${GTOKEN}")
-          URL=$(echo "$INFO" | python3 -c "import sys,json; d=json.load(sys.stdin); v=list(d['data']['contents'].values())[0]; print(v['link'])")
-          echo "URL: $URL"
-          curl -L -H "Cookie: accountToken=${GTOKEN}" -o chess.ipa "$URL"
+          curl -L -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/octet-stream" \
+            "https://api.github.com/repos/Evgeniduuyy/chess-cheat/releases/assets/$(curl -s https://api.github.com/repos/Evgeniduuyy/chess-cheat/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; [print(a['id']) for a in assets if a['name'].endswith('.ipa')]" | head -1)" \
+            -o chess.ipa
           ls -lh chess.ipa
 
       - name: Patch IPA
         run: |
-          set -e
           WORK=$(mktemp -d)
           unzip -q chess.ipa -d "$WORK"
           mkdir -p "$WORK/Payload/Chess.app/Frameworks"
